@@ -74,6 +74,20 @@ const PMDashboard = ({ user, onLogout, onUserUpdate, initialPage = 'dashboard' }
   const [showViewProjectModal, setShowViewProjectModal] = useState(false);
   const [viewingDoc, setViewingDoc] = useState(null);
   const [showProjectForm, setShowProjectForm] = useState(false);
+  const [budgetError, setBudgetError] = useState('');
+
+  const validateBudget = (value) => {
+    const str = String(value ?? '').trim();
+    if (!str) return 'Budget is required';
+    const num = Number(str);
+    if (num === Infinity) return 'Budget cannot exceed LKR 10,000,000,000';
+    if (!Number.isFinite(num) || num < 1) return 'Budget must be greater than 0';
+    if (num > 10000000000) return 'Budget cannot exceed LKR 10,000,000,000';
+    if ((!/[eE]/.test(str) && str.includes('.') && str.split('.')[1].length > 2) || Math.round(num * 100) / 100 !== num) {
+      return 'Maximum 2 decimal places allowed';
+    }
+    return '';
+  };
 
   const handleOpenProjectDetails = (p) => {
     setViewingProject(p);
@@ -307,10 +321,13 @@ const PMDashboard = ({ user, onLogout, onUserUpdate, initialPage = 'dashboard' }
       }
     }
 
-    if (!projectForm.budget || Number(projectForm.budget) <= 0 || isNaN(Number(projectForm.budget))) {
-      setMessage('⚠️ Error: Budget must be a positive number greater than zero');
+    const budgetValidationError = validateBudget(projectForm.budget);
+    if (budgetValidationError) {
+      setBudgetError(budgetValidationError);
+      setMessage(`⚠️ Error: ${budgetValidationError}`);
       return;
     }
+    setBudgetError('');
 
     const formData = new FormData();
     formData.append('projectName', projectForm.projectName);
@@ -994,13 +1011,23 @@ const PMDashboard = ({ user, onLogout, onUserUpdate, initialPage = 'dashboard' }
                 <input
                   type="number"
                   min="1"
-                  step="any"
+                  max="10000000000"
+                  step="0.01"
                   placeholder="e.g. 750000000"
                   value={projectForm.budget}
-                  onChange={e => setProjectForm({ ...projectForm, budget: e.target.value })}
+                  onChange={e => {
+                    const value = e.target.value;
+                    setProjectForm({ ...projectForm, budget: value });
+                    setBudgetError(validateBudget(value));
+                  }}
                   style={{ width: '100%', padding: '10px', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '14px', outline: 'none' }}
                   required
                 />
+                {budgetError && (
+                  <div style={{ color: '#dc2626', fontSize: '12px', marginTop: '4px' }}>
+                    {budgetError}
+                  </div>
+                )}
               </div>
               <div>
                 <label style={{ display: 'block', fontSize: '12px', color: '#475569', fontWeight: '700', marginBottom: '6px' }}>PROJECT STATUS *</label>
