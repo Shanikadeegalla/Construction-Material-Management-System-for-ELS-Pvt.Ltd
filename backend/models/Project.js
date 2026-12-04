@@ -30,7 +30,13 @@ const projectSchema = new mongoose.Schema({
   },
   budget: {
     type: Number,
-    required: true
+    required: true,
+    min: 1,
+    max: 10000000000,
+    validate: {
+      validator: (v) => Number.isFinite(v) && Math.round(v * 100) / 100 === v,
+      message: 'Budget must be a finite number between 1 and 10,000,000,000 with at most 2 decimal places'
+    }
   },
   description: {
     type: String

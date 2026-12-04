@@ -20,7 +20,7 @@ import { SHOW_PURCHASE_MANAGER_PAYMENT_KPI } from '../config/featureFlags';
 import { useToast } from '../context/ToastContext';
 
 const PurchaseOrderPage = ({ user, onLogout, onUserUpdate, initialPage = 'dashboard' }) => {
-  const { toast } = useToast() || {};
+  const toast = useToast();
 
   const getInitialActivePage = () => {
     if (initialPage && initialPage !== 'dashboard') return initialPage;
@@ -207,13 +207,17 @@ const PurchaseOrderPage = ({ user, onLogout, onUserUpdate, initialPage = 'dashbo
 
   const filteredSuppliers = React.useMemo(() => {
     const query = supplierSearch.trim().toLowerCase();
-    if (!query) return suppliers;
-    return suppliers.filter(s =>
+    const list = !query ? [...suppliers] : suppliers.filter(s =>
       (s.name || '').toLowerCase().includes(query) ||
       (s.supplierId || '').toLowerCase().includes(query) ||
       (s.contactPerson || '').toLowerCase().includes(query) ||
       (s.category || '').toLowerCase().includes(query)
     );
+    return list.sort((a, b) => {
+      const diff = new Date(b.createdAt || 0) - new Date(a.createdAt || 0);
+      if (diff !== 0) return diff;
+      return String(b._id || '').localeCompare(String(a._id || ''));
+    });
   }, [suppliers, supplierSearch]);
 
   const sortedPurchaseRequests = React.useMemo(() => {
@@ -872,6 +876,7 @@ const PurchaseOrderPage = ({ user, onLogout, onUserUpdate, initialPage = 'dashbo
       const data = await res.json();
       if (res.ok) {
         setMessage('✅ Supplier added successfully!');
+        supplierPagination.setCurrentPage(1);
         setShowSupplierForm(false);
         setSupForm({ name: '', contactPerson: '', phone: '', email: '', address: '', category: 'Cement & Concrete', status: 'Active' });
         fetchData();

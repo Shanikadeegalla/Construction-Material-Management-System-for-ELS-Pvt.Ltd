@@ -5,6 +5,7 @@ import PurchaseRequest from '../models/PurchaseRequest.js';
 import Quotation from '../models/Quotation.js';
 import Invoice from '../models/Invoice.js';
 import GRN from '../models/GRN.js';
+import { searchRegex } from '../utils/searchUtils.js';
 
 // Generate the next unique sequential Supplier ID (e.g. SUP-0001)
 const generateNextSupplierId = async () => {
@@ -44,15 +45,16 @@ const formatSupplierDoc = (s) => {
 // GET /api/suppliers
 export const getSuppliers = async (req, res) => {
   try {
-    const { page, limit, search, status } = req.query;
+    const { page, limit, search, status, sort } = req.query;
+    const sortOption = sort === 'newest' ? { createdAt: -1, _id: -1 } : { name: 1 };
     const query = {};
     if (status) query.status = status;
     if (search) {
       query.$or = [
-        { name: new RegExp(search, 'i') },
-        { supplierId: new RegExp(search, 'i') },
-        { email: new RegExp(search, 'i') },
-        { phone: new RegExp(search, 'i') }
+        { name: searchRegex(search) },
+        { supplierId: searchRegex(search) },
+        { email: searchRegex(search) },
+        { phone: searchRegex(search) }
       ];
     }
 
@@ -64,7 +66,7 @@ export const getSuppliers = async (req, res) => {
       const total = await Supplier.countDocuments(query);
       const totalPages = Math.ceil(total / limitNum) || 1;
 
-      const suppliers = await Supplier.find(query).sort({ name: 1 }).skip(skip).limit(limitNum);
+      const suppliers = await Supplier.find(query).sort(sortOption).skip(skip).limit(limitNum);
       const formatted = suppliers.map(formatSupplierDoc);
 
       return res.status(200).json({
@@ -78,7 +80,7 @@ export const getSuppliers = async (req, res) => {
       });
     }
 
-    const suppliers = await Supplier.find(query).sort({ name: 1 });
+    const suppliers = await Supplier.find(query).sort(sortOption);
     const formatted = suppliers.map(formatSupplierDoc);
 
     // Handle frontend discrepancy:

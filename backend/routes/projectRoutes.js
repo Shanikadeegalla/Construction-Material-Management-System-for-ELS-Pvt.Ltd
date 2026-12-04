@@ -7,6 +7,7 @@ import BOM from '../models/BOM.js';
 import { protect } from '../middleware/authMiddleware.js';
 import { checkPermission } from '../middleware/permissionMiddleware.js';
 import { UPLOAD_DIR } from '../config/uploadDir.js';
+import { persistUploads } from '../utils/fileStore.js';
 
 const router = express.Router();
 
@@ -117,7 +118,7 @@ router.get('/pm-stats', protect, checkPermission('Create Project'), async (req, 
 // @desc    Create a new project
 // @route   POST /api/projects
 // @access  Private (Project Manager)
-router.post('/', protect, checkPermission('Create Project'), uploadProjectFiles, async (req, res) => {
+router.post('/', protect, checkPermission('Create Project'), uploadProjectFiles, persistUploads, async (req, res) => {
   try {
     const {
       projectName,
@@ -130,7 +131,7 @@ router.post('/', protect, checkPermission('Create Project'), uploadProjectFiles,
       status
     } = req.body;
 
-    if (!projectName || !clientName || !location || !startDate || !expectedEndDate || !budget) {
+    if (!projectName || !clientName || !location || !startDate || !expectedEndDate || budget === undefined || budget === null || String(budget).trim() === '') {
       return res.status(400).json({ success: false, message: 'All required fields must be provided.' });
     }
 
@@ -138,8 +139,12 @@ router.post('/', protect, checkPermission('Create Project'), uploadProjectFiles,
       return res.status(400).json({ success: false, message: 'Expected End Date cannot be earlier than Start Date.' });
     }
 
-    if (Number(budget) <= 0 || isNaN(Number(budget))) {
-      return res.status(400).json({ success: false, message: 'Budget must be a positive number greater than zero.' });
+    const numericBudget = Number(budget);
+    if (!Number.isFinite(numericBudget) || numericBudget < 1 || numericBudget > 10000000000) {
+      return res.status(400).json({ success: false, message: 'Budget must be between LKR 1 and LKR 10,000,000,000' });
+    }
+    if (Math.round(numericBudget * 100) / 100 !== numericBudget) {
+      return res.status(400).json({ success: false, message: 'Maximum 2 decimal places allowed' });
     }
 
     // Auto-generate project code (PRJ-YYYY-XXX)
@@ -163,7 +168,7 @@ router.post('/', protect, checkPermission('Create Project'), uploadProjectFiles,
       location,
       startDate: dateObj,
       expectedEndDate: new Date(expectedEndDate),
-      budget: Number(budget),
+      budget: numericBudget,
       description,
       drawings,
       specifications,
@@ -209,7 +214,7 @@ router.get('/', protect, checkPermission('View Projects'), async (req, res) => {
 // @desc    Update a project
 // @route   PUT /api/projects/:id
 // @access  Private (Project Manager)
-router.put('/:id', protect, uploadProjectFiles, async (req, res) => {
+router.put('/:id', protect, checkPermission('Create Project'), uploadProjectFiles, persistUploads, async (req, res) => {
   try {
     const {
       projectName,

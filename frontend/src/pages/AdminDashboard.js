@@ -262,6 +262,17 @@ const AdminDashboard = ({ user, onLogout, onUserUpdate }) => {
       showErrorMessage('Please fill in Material Code, Name, Category, and Unit.');
       return;
     }
+    const minStock = Number(materialForm.minimumStock) || 0;
+    const maxStock = Number(materialForm.maximumStock) || 0;
+    const preOrder = Number(materialForm.reorderLevel) || 0;
+    if (maxStock > 0 && minStock > maxStock) {
+      showErrorMessage('Minimum stock cannot exceed maximum stock.');
+      return;
+    }
+    if (preOrder > 0 && (preOrder < minStock || (maxStock > 0 && preOrder > maxStock))) {
+      showErrorMessage('Pre-order level must be between the minimum and maximum stock.');
+      return;
+    }
     try {
       const token = JSON.parse(localStorage.getItem('user'))?.token;
       const url = editingMaterialId
@@ -405,7 +416,7 @@ const AdminDashboard = ({ user, onLogout, onUserUpdate }) => {
   const fetchSuppliers = async () => {
     try {
       const token = JSON.parse(localStorage.getItem('user'))?.token;
-      const res = await fetch(`${API_BASE}/api/suppliers`, {
+      const res = await fetch(`${API_BASE}/api/suppliers?sort=newest`, {
         headers: { Authorization: `Bearer ${token}` }
       });
       const data = await res.json();
@@ -495,6 +506,9 @@ const AdminDashboard = ({ user, onLogout, onUserUpdate }) => {
       const data = await res.json();
       if (res.ok && (data.success || data.supplier)) {
         showSuccessMessage(editingSupplierId ? '✅ Supplier updated successfully!' : '✅ Supplier registered successfully!');
+        if (!editingSupplierId) {
+          suppliersPagination.setCurrentPage(1);
+        }
         setShowSupplierForm(false);
         setEditingSupplierId(null);
         setSupForm(emptySupplierForm);
@@ -1421,7 +1435,8 @@ const AdminDashboard = ({ user, onLogout, onUserUpdate }) => {
         fetchUsers();
         fetchAuditLogs();
         if (selectedUser && selectedUser._id === targetUser._id) {
-          setSelectedUser({ ...selectedUser, status: !targetUser.status });
+          const updatedStatus = data.data && typeof data.data.status === 'boolean' ? data.data.status : targetUser.status === false;
+          setSelectedUser(data.data ? { ...selectedUser, ...data.data, status: updatedStatus } : { ...selectedUser, status: updatedStatus });
         }
       } else {
         showErrorMessage(`❌ ${data.message || 'Failed to change status'}`);
@@ -3460,4 +3475,4 @@ const AdminDashboard = ({ user, onLogout, onUserUpdate }) => {
   );
 };
 
-export default AdminDashboard;
+export default AdminDashboard;
