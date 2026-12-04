@@ -416,7 +416,7 @@ const AdminDashboard = ({ user, onLogout, onUserUpdate }) => {
   const fetchSuppliers = async () => {
     try {
       const token = JSON.parse(localStorage.getItem('user'))?.token;
-      const res = await fetch(`${API_BASE}/api/suppliers`, {
+      const res = await fetch(`${API_BASE}/api/suppliers?sort=newest`, {
         headers: { Authorization: `Bearer ${token}` }
       });
       const data = await res.json();
@@ -506,6 +506,9 @@ const AdminDashboard = ({ user, onLogout, onUserUpdate }) => {
       const data = await res.json();
       if (res.ok && (data.success || data.supplier)) {
         showSuccessMessage(editingSupplierId ? '✅ Supplier updated successfully!' : '✅ Supplier registered successfully!');
+        if (!editingSupplierId) {
+          suppliersPagination.setCurrentPage(1);
+        }
         setShowSupplierForm(false);
         setEditingSupplierId(null);
         setSupForm(emptySupplierForm);

@@ -45,7 +45,8 @@ const formatSupplierDoc = (s) => {
 // GET /api/suppliers
 export const getSuppliers = async (req, res) => {
   try {
-    const { page, limit, search, status } = req.query;
+    const { page, limit, search, status, sort } = req.query;
+    const sortOption = sort === 'newest' ? { createdAt: -1, _id: -1 } : { name: 1 };
     const query = {};
     if (status) query.status = status;
     if (search) {
@@ -65,7 +66,7 @@ export const getSuppliers = async (req, res) => {
       const total = await Supplier.countDocuments(query);
       const totalPages = Math.ceil(total / limitNum) || 1;
 
-      const suppliers = await Supplier.find(query).sort({ name: 1 }).skip(skip).limit(limitNum);
+      const suppliers = await Supplier.find(query).sort(sortOption).skip(skip).limit(limitNum);
       const formatted = suppliers.map(formatSupplierDoc);
 
       return res.status(200).json({
@@ -79,7 +80,7 @@ export const getSuppliers = async (req, res) => {
       });
     }
 
-    const suppliers = await Supplier.find(query).sort({ name: 1 });
+    const suppliers = await Supplier.find(query).sort(sortOption);
     const formatted = suppliers.map(formatSupplierDoc);
 
     // Handle frontend discrepancy:
