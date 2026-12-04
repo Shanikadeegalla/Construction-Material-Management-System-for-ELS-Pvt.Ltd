@@ -2,10 +2,12 @@ import 'dotenv/config';
 import { describe, test, expect, jest, beforeEach, afterEach } from '@jest/globals';
 import rateLimit from 'express-rate-limit';
 import User from '../../models/userModel.js';
+import Role from '../../models/Role.js';
 import Permission from '../../models/Permission.js';
 import AuditLog from '../../models/AuditLog.js';
 import { loginUser, deactivateUser, updateUser } from '../../controllers/authController.js';
-import { protect } from '../../middleware/authMiddleware.js';
+import { protect, admin } from '../../middleware/authMiddleware.js';
+import { getRoles } from '../../controllers/roleController.js';
 import generateToken from '../../utils/generateToken.js';
 import { checkPermission } from '../../middleware/permissionMiddleware.js';
 
@@ -259,5 +261,148 @@ describe('System Security Fixes Tests', () => {
     };
     await updateUser(req3, res1, () => {});
     expect(mockUser.status).toBe(false);
+  });
+
+  test('(g) User of an Inactive role -> login returns 403', async () => {
+    const mockUser = {
+      _id: '60d0fe4f5311236168a109cc',
+      name: 'Site Officer',
+      email: 'site@els.com',
+      role: 'SiteStoreOfficer',
+      status: true,
+      matchPassword: jest.fn().mockResolvedValue(true),
+      save: jest.fn().mockResolvedValue(true)
+    };
+    jest.spyOn(User, 'findOne').mockResolvedValue(mockUser);
+    jest.spyOn(Role, 'findOne').mockResolvedValue({ name: 'SiteStoreOfficer', status: 'Inactive' });
+
+    const req = {
+      body: { email: 'site@els.com', password: 'password123' },
+      ip: '127.0.0.1',
+      headers: {},
+      socket: {}
+    };
+    let statusCode = 200;
+    const res = {
+      status(code) { statusCode = code; return this; },
+      json() { return this; }
+    };
+    let error;
+    try {
+      await loginUser(req, res, (err) => { error = err; });
+    } catch (err) {
+      error = err;
+    }
+    expect(statusCode).toBe(403);
+    expect(error?.message).toBe('Your role is disabled. Please contact the administrator.');
+
+    // Also verify already logged-in user of that role is blocked on their next request via protect
+    const token = generateToken(mockUser._id);
+    jest.spyOn(User, 'findById').mockReturnValue({
+      select: jest.fn().mockResolvedValue({
+        _id: mockUser._id,
+        role: 'SiteStoreOfficer',
+        status: true
+      })
+    });
+    const reqProtect = {
+      headers: { authorization: `Bearer ${token}` }
+    };
+    let protectStatus = 200;
+    let protectError = null;
+    const resProtect = {
+      status(code) { protectStatus = code; return this; },
+      json() { return this; }
+    };
+    await protect(reqProtect, resProtect, (err) => { protectError = err; });
+    expect(protectStatus).toBe(403);
+    expect(protectError?.message).toBe('Your role is disabled. Please contact the administrator.');
+  });
+
+  test('(h) Admin login still works even when the Admin role is Inactive', async () => {
+    const adminUser = {
+      _id: '60d0fe4f5311236168a109cd',
+      name: 'Admin User',
+      email: 'admin@els.com',
+      role: 'Admin',
+      status: true,
+      matchPassword: jest.fn().mockResolvedValue(true),
+      save: jest.fn().mockResolvedValue(true)
+    };
+    jest.spyOn(User, 'findOne').mockResolvedValue(adminUser);
+    jest.spyOn(Role, 'findOne').mockResolvedValue({ name: 'Admin', status: 'Inactive' });
+
+    const req = {
+      body: { email: 'admin@els.com', password: 'password123' },
+      ip: '127.0.0.1',
+      headers: {},
+      socket: {}
+    };
+    let statusCode = 0;
+    let resData = null;
+    const res = {
+      status(code) { statusCode = code; return this; },
+      json(data) { resData = data; return this; }
+    };
+    let error;
+    try {
+      await loginUser(req, res, (err) => { error = err; });
+    } catch (err) {
+      error = err;
+    }
+    expect(error).toBeUndefined();
+    expect(statusCode).toBe(200);
+    expect(resData?.data?.token).toBeDefined();
+    expect(resData?.data?.role).toBe('Admin');
+  });
+
+  test('(i) Admin gets 200 on GET /api/roles', async () => {
+    const adminUser = {
+      _id: '60d0fe4f5311236168a109cd',
+      name: 'Admin User',
+      email: 'admin@els.com',
+      role: 'Admin',
+      status: true
+    };
+    const token = generateToken(adminUser._id);
+
+    jest.spyOn(User, 'findById').mockReturnValue({
+      select: jest.fn().mockResolvedValue(adminUser)
+    });
+    jest.spyOn(Role, 'findOne').mockResolvedValue({ name: 'Admin', status: 'Inactive' });
+
+    const rolesList = [
+      { name: 'Admin', status: 'Inactive', toObject: () => ({ name: 'Admin', status: 'Inactive' }) },
+      { name: 'SiteStoreOfficer', status: 'Active', toObject: () => ({ name: 'SiteStoreOfficer', status: 'Active' }) }
+    ];
+    jest.spyOn(Role, 'find').mockReturnValue({
+      sort: jest.fn().mockResolvedValue(rolesList)
+    });
+    jest.spyOn(User, 'countDocuments').mockResolvedValue(1);
+
+    const req = {
+      headers: { authorization: `Bearer ${token}` }
+    };
+    let statusCode = 0;
+    let resData = null;
+    const res = {
+      status(code) { statusCode = code; return this; },
+      json(data) { resData = data; return this; }
+    };
+
+    let error;
+    await protect(req, res, (err) => { if (err) error = err; });
+    if (!error) {
+      admin(req, res, (err) => { if (err) error = err; });
+    }
+    if (!error) {
+      await getRoles(req, res, (err) => { if (err) error = err; });
+    }
+
+    expect(error).toBeUndefined();
+    expect(statusCode).toBe(200);
+    expect(resData?.success).toBe(true);
+    expect(resData?.count).toBe(2);
+    expect(resData?.data).toHaveLength(2);
   });
 });

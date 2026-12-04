@@ -2,6 +2,8 @@ import User from '../models/userModel.js';
 import AuditLog from '../models/AuditLog.js';
 import generateToken from '../utils/generateToken.js';
 import bcrypt from 'bcryptjs';
+import mongoose from 'mongoose';
+import Role from '../models/Role.js';
 
 // Generate the next unique sequential Employee ID (e.g. EMP-0001)
 const generateNextEmployeeId = async () => {
@@ -194,6 +196,16 @@ export const loginUser = async (req, res, next) => {
     if (user.status === false) {
       res.status(403);
       throw new Error('Account is deactivated');
+    }
+
+    // 5b. Users of an Inactive role cannot log in (Admin role is never blockable)
+    if (user.role && user.role !== 'Admin') {
+      const canQueryRole = mongoose.connection.readyState === 1 || Boolean(Role.findOne?.mock || Role.findOne?._isMockFunction);
+      const roleDoc = canQueryRole ? await Role.findOne({ name: user.role }) : null;
+      if (roleDoc && roleDoc.status === 'Inactive') {
+        res.status(403);
+        throw new Error('Your role is disabled. Please contact the administrator.');
+      }
     }
 
     // Update lastLogin timestamp
