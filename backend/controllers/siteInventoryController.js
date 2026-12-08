@@ -2,6 +2,7 @@ import Material from '../models/Material.js';
 import MaterialUsage from '../models/MaterialUsage.js';
 import Project from '../models/Project.js';
 import BOM from '../models/BOM.js';
+import ItemMaster from '../models/ItemMaster.js';
 import { decryptDB } from '../utils/cryptoUtils.js';
 import { recordMovement, getDecryptedQuantity } from '../utils/stockService.js';
 import { getLatestApprovedBOM } from './bomController.js';
@@ -10,6 +11,209 @@ import { createNotificationHelper, notifyRoles } from './notificationController.
 // Helper to decrypt a string
 const decryptIfNeeded = (val) => {
   return decryptDB(val);
+};
+
+// Reuse the exact same Site Store stock query and decryption as getSiteInventory
+const fetchSiteStoreMaterials = async () => {
+  const materials = await Material.find({
+    $or: [
+      { location: 'SiteStore' },
+      { location: 'Site Store' },
+      { location: { $regex: /^sitestore$/i } }
+    ]
+  });
+
+  return materials.map(m => {
+    const doc = m.toObject ? m.toObject() : { ...m };
+    doc.name = decryptDB(doc.name);
+    doc.quantity = typeof doc.quantity === 'number' ? doc.quantity : (Number(decryptDB(doc.quantity)) || 0);
+    return doc;
+  });
+};
+
+// Build lookup maps for an approved BOM (ItemMaster codes + aggregated plannedQty)
+const buildApprovedBomLookup = async (approvedBOM) => {
+  const entries = [];
+  const byCode = new Map();
+  const byName = new Map();
+
+  if (!approvedBOM || !Array.isArray(approvedBOM.materials) || approvedBOM.materials.length === 0) {
+    return { entries, byCode, byName };
+  }
+
+  const masterIds = approvedBOM.materials.map(i => i.materialId).filter(Boolean);
+  const itemNames = approvedBOM.materials.map(i => i.name).filter(Boolean);
+  const queryClauses = [];
+  if (masterIds.length > 0) queryClauses.push({ _id: { $in: masterIds } });
+  if (itemNames.length > 0) queryClauses.push({ materialName: { $in: itemNames } });
+
+  const masters = queryClauses.length > 0
+    ? await ItemMaster.find(queryClauses.length === 1 ? queryClauses[0] : { $or: queryClauses })
+    : [];
+
+  const codeByMasterId = new Map();
+  const codeByNameLower = new Map();
+  for (const master of masters) {
+    if (master._id && master.materialCode) {
+      codeByMasterId.set(String(master._id), master.materialCode.trim());
+    }
+    if (master.materialName && master.materialCode) {
+      codeByNameLower.set(master.materialName.trim().toLowerCase(), master.materialCode.trim());
+    }
+  }
+
+  for (const item of approvedBOM.materials) {
+    const rawName = String(item.name || '').trim();
+    const nameKey = rawName.toLowerCase();
+    const code = (item.materialId && codeByMasterId.get(String(item.materialId))) ||
+      (nameKey && codeByNameLower.get(nameKey)) ||
+      '';
+    const codeKey = code.toLowerCase();
+    const planned = Number(item.plannedQty) || 0;
+
+    const existing = (codeKey && byCode.get(codeKey)) || (nameKey && byName.get(nameKey));
+    if (existing) {
+      existing.plannedQty += planned;
+      if (!existing.materialCode && code) {
+        existing.materialCode = code;
+        byCode.set(codeKey, existing);
+      }
+      continue;
+    }
+
+    const entry = {
+      bomMaterialId: item.materialId ? String(item.materialId) : (item._id ? String(item._id) : ''),
+      materialCode: code,
+      name: rawName,
+      unit: item.unit || '',
+      plannedQty: planned
+    };
+    entries.push(entry);
+    if (codeKey) byCode.set(codeKey, entry);
+    if (nameKey) byName.set(nameKey, entry);
+  }
+
+  return { entries, byCode, byName };
+};
+
+const computeIssuedQtyForMaterial = (priorUsages, siteMatId, materialName) => {
+  const nameKey = String(materialName || '').trim().toLowerCase();
+  const idStr = siteMatId ? String(siteMatId) : '';
+  return priorUsages.reduce((sum, u) => {
+    const uId = u.materialId ? String(u.materialId) : '';
+    const uName = String(decryptDB(u.materialName) || '').trim().toLowerCase();
+    const matches = (idStr && uId && uId === idStr) || (nameKey && uName === nameKey);
+    if (!matches) return sum;
+    return sum + (Number(decryptDB(u.actualQty)) || 0);
+  }, 0);
+};
+
+// @desc    Return materials from the project's latest approved BOM with site stock and issued qty
+// @route   GET /api/projects/:projectId/bom-materials
+// @access  Private
+export const getProjectBomMaterials = async (req, res) => {
+  try {
+    const { projectId } = req.params;
+    const approvedBOM = await getLatestApprovedBOM(projectId);
+    if (!approvedBOM) {
+      return res.status(200).json({ success: true, data: [] });
+    }
+
+    const [siteMaterials, priorUsages, bomLookup] = await Promise.all([
+      fetchSiteStoreMaterials(),
+      MaterialUsage.find({ projectId }),
+      buildApprovedBomLookup(approvedBOM)
+    ]);
+
+    const items = bomLookup.entries.map(entry => {
+      const codeKey = entry.materialCode.trim().toLowerCase();
+      const nameKey = entry.name.trim().toLowerCase();
+
+      let matches = codeKey
+        ? siteMaterials.filter(m => String(m.materialCode || '').trim().toLowerCase() === codeKey)
+        : [];
+      if (matches.length === 0 && nameKey) {
+        matches = siteMaterials.filter(m => String(m.name || '').trim().toLowerCase() === nameKey);
+      }
+
+      const primaryMatch = matches.find(m => m.quantity > 0) || matches[0] || null;
+      const available = matches.reduce((sum, m) => sum + (Number(m.quantity) || 0), 0);
+      const materialId = primaryMatch ? String(primaryMatch._id) : entry.bomMaterialId;
+      const materialCode = (primaryMatch && primaryMatch.materialCode) || entry.materialCode || '';
+      const name = entry.name || (primaryMatch ? primaryMatch.name : '');
+      const unit = (primaryMatch && primaryMatch.unit) || entry.unit || '';
+      const issuedQty = computeIssuedQtyForMaterial(priorUsages, primaryMatch ? primaryMatch._id : null, name);
+
+      return {
+        materialId,
+        materialCode,
+        name,
+        unit,
+        plannedQty: entry.plannedQty,
+        issuedQty,
+        available
+      };
+    });
+
+    res.status(200).json({ success: true, data: items });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// @desc    Return all materials with positive stock at the site, annotated with approved BOM info
+// @route   GET /api/projects/:projectId/all-materials
+// @access  Private
+export const getProjectAllMaterials = async (req, res) => {
+  try {
+    const { projectId } = req.params;
+    const [approvedBOM, siteMaterials, priorUsages] = await Promise.all([
+      getLatestApprovedBOM(projectId),
+      fetchSiteStoreMaterials(),
+      MaterialUsage.find({ projectId })
+    ]);
+
+    const bomLookup = await buildApprovedBomLookup(approvedBOM);
+
+    const inStockMaterials = siteMaterials.filter(m => (Number(m.quantity) || 0) > 0);
+
+    const items = inStockMaterials.map(m => {
+      const codeKey = String(m.materialCode || '').trim().toLowerCase();
+      const nameKey = String(m.name || '').trim().toLowerCase();
+      const bomEntry = (codeKey && bomLookup.byCode.get(codeKey)) ||
+        (nameKey && bomLookup.byName.get(nameKey)) ||
+        null;
+
+      if (bomEntry) {
+        return {
+          materialId: String(m._id),
+          materialCode: m.materialCode || bomEntry.materialCode || '',
+          name: m.name,
+          unit: m.unit || bomEntry.unit || '',
+          available: Number(m.quantity) || 0,
+          inBom: true,
+          plannedQty: bomEntry.plannedQty,
+          issuedQty: computeIssuedQtyForMaterial(priorUsages, m._id, m.name)
+        };
+      }
+
+      return {
+        materialId: String(m._id),
+        materialCode: m.materialCode || '',
+        name: m.name,
+        unit: m.unit || '',
+        available: Number(m.quantity) || 0,
+        inBom: false
+      };
+    });
+
+    // List BOM items first, then non-BOM items
+    items.sort((a, b) => Number(b.inBom) - Number(a.inBom));
+
+    res.status(200).json({ success: true, data: items });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
 };
 
 // @desc    Fetch Site Store inventory. The Site Store holds one shared stock
@@ -165,28 +369,57 @@ export const issueMaterialToProject = async (req, res) => {
     const minNumber = `MIN-${new Date().getFullYear()}-${String(priorCount + 1).padStart(3, '0')}`;
 
     // Planned quantity comes from the project's approved BOM currently in
-    // force. Variance is cumulative: everything issued to this project for
-    // this material so far (including this issue) against the BOM plan - a
-    // single issue compared to the whole plan would always look "under".
+    // force. Re-check on the server whether this material is in the approved
+    // BOM (matched by material code via ItemMaster, or by name as fallback).
     let plannedQty = 0;
     let inBom = false;
     const approvedBOM = await getLatestApprovedBOM(pId);
-    if (approvedBOM) {
-      const match = approvedBOM.materials.find(m => m.name.trim().toLowerCase() === decryptedName.trim().toLowerCase());
-      if (match) {
-        plannedQty = Number(match.plannedQty) || 0;
+    if (approvedBOM && Array.isArray(approvedBOM.materials)) {
+      const siteCodeKey = String(siteMaterial.materialCode || '').trim().toLowerCase();
+      const siteNameKey = decryptedName.trim().toLowerCase();
+      const masterIds = approvedBOM.materials.map(m => m.materialId).filter(Boolean);
+      const codeByMasterId = new Map();
+      if (siteCodeKey && masterIds.length > 0) {
+        const masters = await ItemMaster.find({ _id: { $in: masterIds } });
+        for (const master of masters) {
+          if (master._id && master.materialCode) {
+            codeByMasterId.set(String(master._id), master.materialCode.trim().toLowerCase());
+          }
+        }
+      }
+
+      const matches = approvedBOM.materials.filter(m => {
+        const bomCodeKey = m.materialId ? codeByMasterId.get(String(m.materialId)) : '';
+        if (siteCodeKey && bomCodeKey && bomCodeKey === siteCodeKey) return true;
+        return String(m.name || '').trim().toLowerCase() === siteNameKey;
+      });
+      if (matches.length > 0) {
+        plannedQty = matches.reduce((sum, m) => sum + (Number(m.plannedQty) || 0), 0);
         inBom = true;
       }
     }
 
     const priorUsages = await MaterialUsage.find({ projectId: pId });
-    const previouslyUsed = priorUsages.reduce((sum, u) => {
-      const name = String(decryptDB(u.materialName) || '').trim().toLowerCase();
-      if (name !== decryptedName.trim().toLowerCase()) return sum;
-      return sum + (Number(decryptDB(u.actualQty)) || 0);
-    }, 0);
+    const previouslyUsed = computeIssuedQtyForMaterial(priorUsages, siteMaterial._id, decryptedName);
     const cumulativeActual = previouslyUsed + qty;
     const cumulativeVariance = cumulativeActual - plannedQty;
+
+    if (inBom) {
+      if (cumulativeActual > plannedQty) {
+        const remainingPlan = Math.max(plannedQty - previouslyUsed, 0);
+        return res.status(400).json({
+          success: false,
+          message: `Total issued quantity (${cumulativeActual} ${siteMaterial.unit}) exceeds BOM planned quantity (${plannedQty} ${siteMaterial.unit}). Remaining planned quantity: ${remainingPlan} ${siteMaterial.unit}.`
+        });
+      }
+    } else {
+      if (!notes || !String(notes).trim()) {
+        return res.status(400).json({
+          success: false,
+          message: 'This material is not in the approved BOM. Notes are required.'
+        });
+      }
+    }
 
     // Audited inventory deduction
     await recordMovement({
@@ -215,6 +448,7 @@ export const issueMaterialToProject = async (req, res) => {
         activity: actStr,
         purpose: actStr,
         notes: notes || '',
+        outsideBom: !inBom,
         recordedBy: issuedBy,
         usageDate: effectiveDate
       });

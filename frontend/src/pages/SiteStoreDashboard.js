@@ -3,6 +3,7 @@ import { Calendar } from 'lucide-react';
 import { formatDate, formatFullDate, formatShortDate, formatTime, formatDateTime } from '../utils/dateUtils';
 import DateInput from '../components/DateInput';
 import SettingsPage from './SettingsPage';
+import ReportsCenter from './ReportsCenter';
 import { API_BASE } from '../config';
 import useToastSetter from '../hooks/useToastSetter';
 import LoadingButton from '../components/LoadingButton';
@@ -351,6 +352,9 @@ function SiteStoreDashboard({ user, onLogout, onUserUpdate, initialView }) {
     date: new Date().toISOString().substring(0, 10)
   });
   const [issueSubmitting, setIssueSubmitting] = useState(false);
+  const [showAllMaterials, setShowAllMaterials] = useState(false);
+  const [issueMaterialOptions, setIssueMaterialOptions] = useState([]);
+  const [issueMaterialsLoading, setIssueMaterialsLoading] = useState(false);
 
   const [issueHistory, setIssueHistory] = useState([]);
   const [expandedHistoryId, setExpandedHistoryId] = useState(null);
@@ -709,6 +713,34 @@ function SiteStoreDashboard({ user, onLogout, onUserUpdate, initialView }) {
     }
   };
 
+  const fetchIssueMaterials = async (projectId, includeAll = false) => {
+    if (!projectId) {
+      setIssueMaterialOptions([]);
+      return;
+    }
+    setIssueMaterialsLoading(true);
+    try {
+      const endpoint = includeAll
+        ? `${API_BASE}/api/projects/${projectId}/all-materials`
+        : `${API_BASE}/api/projects/${projectId}/bom-materials`;
+      const res = await fetch(endpoint, { headers: getHeaders() });
+      const data = await res.json();
+      if (!res.ok) {
+        console.error('Error fetching project issue materials:', res.status, data);
+        setError(data?.message || `Failed to load materials (HTTP ${res.status}). Make sure the backend server has been restarted.`);
+        setIssueMaterialOptions([]);
+        return;
+      }
+      const list = Array.isArray(data) ? data : (Array.isArray(data?.data) ? data.data : []);
+      setIssueMaterialOptions(list);
+    } catch (err) {
+      console.error('Error fetching project issue materials:', err);
+      setIssueMaterialOptions([]);
+    } finally {
+      setIssueMaterialsLoading(false);
+    }
+  };
+
   // Drives the project selector on Material Issue & Usage - resolves the
   // chosen project name to its _id (selectedProjId), which the MIN history,
   // issue history and planned-vs-actual view are scoped by. Site inventory
@@ -717,6 +749,8 @@ function SiteStoreDashboard({ user, onLogout, onUserUpdate, initialView }) {
     setError(''); setSuccess('');
     const proj = projects.find(p => p.projectName === projectName || p.name === projectName);
     setSelectedProjId(proj ? proj._id : '');
+    setShowAllMaterials(false);
+    setIssueMaterialOptions([]);
     setIssueForm(prev => ({ ...prev, projectName, materialId: '', quantity: '' }));
   };
 
@@ -806,6 +840,10 @@ function SiteStoreDashboard({ user, onLogout, onUserUpdate, initialView }) {
   }, [selectedProjId]);
 
   useEffect(() => {
+    fetchIssueMaterials(selectedProjId, showAllMaterials);
+  }, [selectedProjId, showAllMaterials]);
+
+  useEffect(() => {
     // Polls fairly frequently so a transfer/auto-generate Main Store performs
     // (stock quantities, and this request's fulfilledQty/status) shows up
     // here without the officer having to switch projects or reload.
@@ -844,11 +882,25 @@ function SiteStoreDashboard({ user, onLogout, onUserUpdate, initialView }) {
       return;
     }
 
-    const selectedMaterial = siteStockMaterials.find(m => String(m._id) === String(materialId)) ||
-                             materials.find(m => String(m._id) === String(materialId));
-    const availableQty = selectedMaterial ? (selectedMaterial.parsedQuantity !== undefined ? selectedMaterial.parsedQuantity : (typeof selectedMaterial.quantity === 'number' ? selectedMaterial.quantity : (Number(selectedMaterial.quantity) || 0))) : 0;
-    if (selectedMaterial && qty > availableQty) {
-      setError(`Insufficient site stock. Available quantity: ${availableQty} ${selectedMaterial.unit || ''}.`);
+    const selectedIssueMaterial = issueMaterialOptions.find(m => String(m.materialId) === String(materialId)) || null;
+    const isSelectedInBom = Boolean(selectedIssueMaterial && (!showAllMaterials || selectedIssueMaterial.inBom === true));
+    const isSelectedOutsideBom = Boolean(selectedIssueMaterial && showAllMaterials && selectedIssueMaterial.inBom === false);
+    const availableQty = selectedIssueMaterial ? (Number(selectedIssueMaterial.available) || 0) : 0;
+    if (selectedIssueMaterial && qty > availableQty) {
+      setError(`Insufficient site stock. Available quantity: ${availableQty} ${selectedIssueMaterial.unit || ''}.`);
+      return;
+    }
+    if (isSelectedInBom) {
+      const plannedQty = Number(selectedIssueMaterial.plannedQty) || 0;
+      const issuedQty = Number(selectedIssueMaterial.issuedQty) || 0;
+      if (issuedQty + qty > plannedQty) {
+        const remainingPlan = Math.max(plannedQty - issuedQty, 0);
+        setError(`Total issued quantity (${issuedQty + qty} ${selectedIssueMaterial.unit || ''}) cannot exceed BOM planned quantity (${plannedQty} ${selectedIssueMaterial.unit || ''}). Remaining: ${remainingPlan} ${selectedIssueMaterial.unit || ''}.`);
+        return;
+      }
+    }
+    if (isSelectedOutsideBom && (!notes || !notes.trim())) {
+      setError('This material is not in the approved BOM. Notes are required.');
       return;
     }
 
@@ -885,6 +937,7 @@ function SiteStoreDashboard({ user, onLogout, onUserUpdate, initialView }) {
         }));
         fetchMaterials();
         fetchIssueHistory();
+        fetchIssueMaterials(selectedProjId, showAllMaterials);
       } else {
         setError(data.message || 'Failed to record the material issue.');
       }
@@ -1214,6 +1267,7 @@ function SiteStoreDashboard({ user, onLogout, onUserUpdate, initialView }) {
             { id: 'site-inventory', label: 'Site Inventory', icon: '🏗️' },
             { id: 'request-materials', label: 'Request Materials', icon: '📦' },
             { id: 'issue-usage', label: 'Material Issue & Usage', icon: '🔧' },
+            { id: 'reports', label: 'Reports', icon: '📑' },
             { id: 'settings', label: 'Settings', icon: '⚙️' },
           ].map(item => (
             <button
@@ -2045,108 +2099,151 @@ function SiteStoreDashboard({ user, onLogout, onUserUpdate, initialView }) {
                   </div>
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '16px', marginBottom: '16px' }}>
-                  <div>
-                    <label style={styles.fieldLabel}>Material *</label>
-                    <select
-                      value={issueForm.materialId}
-                      onChange={e => setIssueForm({ ...issueForm, materialId: e.target.value, quantity: '' })}
-                      style={styles.formSelect}
-                      disabled={!selectedProjId}
-                      required
-                    >
-                      {siteStockMaterials.length === 0 ? (
-                        <option value="">No stock at Site Store. Request materials from Main Store first.</option>
-                      ) : (
-                        <>
-                          <option value="">-- Select Material --</option>
-                          {siteStockMaterials.map(m => (
-                            <option key={m._id} value={m._id}>
-                              {m.displayName || m.name} ({m.unit || 'unit'})
-                            </option>
-                          ))}
-                        </>
-                      )}
-                    </select>
-                    {siteStockMaterials.length === 0 && selectedProjId && (
-                      <p style={{ margin: '6px 0 0', fontSize: '12px', color: '#dc2626', fontWeight: 500 }}>
-                        No stock at Site Store. Request materials from Main Store first.
-                      </p>
-                    )}
-                  </div>
-                  <div>
-                    <label style={styles.fieldLabel}>Available at Site</label>
-                    <input
-                      type="text"
-                      value={(() => {
-                        const m = siteStockMaterials.find(mat => String(mat._id) === String(issueForm.materialId)) ||
-                                  materials.find(mat => String(mat._id) === String(issueForm.materialId));
-                        if (!m) return '';
-                        const qty = m.parsedQuantity !== undefined ? m.parsedQuantity : (typeof m.quantity === 'number' ? m.quantity : (Number(m.quantity) || 0));
-                        return `${qty} ${m.unit || ''}`.trim();
-                      })()}
-                      placeholder="Select a material above"
-                      style={{ ...styles.formInput, background: '#f1f5f9' }}
-                      disabled
-                    />
-                  </div>
-                </div>
+                {(() => {
+                  const selectedIssueMaterial = issueMaterialOptions.find(mat => String(mat.materialId) === String(issueForm.materialId)) || null;
+                  const isSelectedInBom = Boolean(selectedIssueMaterial && (!showAllMaterials || selectedIssueMaterial.inBom === true));
+                  const isSelectedOutsideBom = Boolean(selectedIssueMaterial && showAllMaterials && selectedIssueMaterial.inBom === false);
+                  const availableAtSite = selectedIssueMaterial ? (Number(selectedIssueMaterial.available) || 0) : 0;
+                  const plannedQty = isSelectedInBom ? (Number(selectedIssueMaterial.plannedQty) || 0) : null;
+                  const issuedQty = isSelectedInBom ? (Number(selectedIssueMaterial.issuedQty) || 0) : null;
+                  const remainingBomQty = isSelectedInBom ? Math.max(plannedQty - issuedQty, 0) : null;
+                  const maxIssueQty = selectedIssueMaterial
+                    ? (isSelectedInBom ? Math.min(availableAtSite, remainingBomQty) : availableAtSite)
+                    : undefined;
+                  const enteredQty = Number(issueForm.quantity);
+                  const qtyValidationMessage = (() => {
+                    if (!selectedIssueMaterial || issueForm.quantity === '' || Number.isNaN(enteredQty) || enteredQty <= 0) return '';
+                    if (enteredQty > availableAtSite) {
+                      return `Quantity cannot exceed available stock (${availableAtSite} ${selectedIssueMaterial.unit || ''}).`;
+                    }
+                    if (isSelectedInBom && issuedQty + enteredQty > plannedQty) {
+                      return `Total issued quantity cannot exceed BOM planned quantity (${plannedQty} ${selectedIssueMaterial.unit || ''}; already issued: ${issuedQty}, remaining: ${remainingBomQty}).`;
+                    }
+                    return '';
+                  })();
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', marginBottom: '16px' }}>
-                  <div>
-                    <label style={styles.fieldLabel}>Quantity *</label>
-                    <input
-                      type="number"
-                      value={issueForm.quantity}
-                      onChange={e => setIssueForm({ ...issueForm, quantity: e.target.value })}
-                      style={styles.formInput}
-                      min="1"
-                      max={(() => {
-                        const m = siteStockMaterials.find(mat => String(mat._id) === String(issueForm.materialId)) ||
-                                  materials.find(mat => String(mat._id) === String(issueForm.materialId));
-                        if (!m) return undefined;
-                        return m.parsedQuantity !== undefined ? m.parsedQuantity : (typeof m.quantity === 'number' ? m.quantity : (Number(m.quantity) || 0));
-                      })()}
-                      disabled={!issueForm.materialId}
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label style={styles.fieldLabel}>Unit</label>
-                    <input
-                      type="text"
-                      value={(() => {
-                        const m = siteStockMaterials.find(mat => String(mat._id) === String(issueForm.materialId)) ||
-                                  materials.find(mat => String(mat._id) === String(issueForm.materialId));
-                        return m ? (m.unit || '') : '';
-                      })()}
-                      style={{ ...styles.formInput, background: '#f1f5f9' }}
-                      disabled
-                    />
-                  </div>
-                </div>
+                  return (
+                    <>
+                      <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '16px', marginBottom: '16px' }}>
+                        <div>
+                          <label style={styles.fieldLabel}>Material *</label>
+                          <select
+                            value={issueForm.materialId}
+                            onChange={e => setIssueForm({ ...issueForm, materialId: e.target.value, quantity: '' })}
+                            style={styles.formSelect}
+                            disabled={!selectedProjId || issueMaterialsLoading}
+                            required
+                          >
+                            {!selectedProjId ? (
+                              <option value="">-- Select Material --</option>
+                            ) : issueMaterialsLoading ? (
+                              <option value="">Loading materials...</option>
+                            ) : issueMaterialOptions.length === 0 ? (
+                              <option value="">
+                                {showAllMaterials
+                                  ? 'No stock at Site Store. Request materials from Main Store first.'
+                                  : 'No approved BOM materials for this project'}
+                              </option>
+                            ) : (
+                              <>
+                                <option value="">-- Select Material --</option>
+                                {issueMaterialOptions.map(m => {
+                                  const codePart = m.materialCode ? ` (${m.materialCode})` : '';
+                                  const outsideSuffix = showAllMaterials && m.inBom === false ? ' (Not in BOM)' : '';
+                                  return (
+                                    <option key={m.materialId} value={m.materialId}>
+                                      {m.name}{codePart}{outsideSuffix}
+                                    </option>
+                                  );
+                                })}
+                              </>
+                            )}
+                          </select>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '8px', fontSize: '12px', color: '#475569', cursor: selectedProjId ? 'pointer' : 'not-allowed' }}>
+                            <input
+                              type="checkbox"
+                              checked={showAllMaterials}
+                              disabled={!selectedProjId}
+                              onChange={e => {
+                                setShowAllMaterials(e.target.checked);
+                                setIssueForm(prev => ({ ...prev, materialId: '', quantity: '' }));
+                              }}
+                            />
+                            Show all materials (outside BOM)
+                          </label>
+                          {isSelectedOutsideBom && (
+                            <p style={{ margin: '6px 0 0', fontSize: '12px', color: '#dc2626', fontWeight: 500 }}>
+                              This material is not in the approved BOM. Notes are required.
+                            </p>
+                          )}
+                        </div>
+                        <div>
+                          <label style={styles.fieldLabel}>Available at Site</label>
+                          <input
+                            type="text"
+                            value={selectedIssueMaterial ? `${availableAtSite} ${selectedIssueMaterial.unit || ''}`.trim() : ''}
+                            placeholder="Select a material above"
+                            style={{ ...styles.formInput, background: '#f1f5f9' }}
+                            disabled
+                          />
+                        </div>
+                      </div>
 
-                <div style={{ marginBottom: '16px' }}>
-                  <label style={styles.fieldLabel}>Activity / Purpose *</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Brick wall laying, slab plastering, formwork..."
-                    value={issueForm.activity}
-                    onChange={e => setIssueForm({ ...issueForm, activity: e.target.value })}
-                    style={styles.formInput}
-                    required
-                  />
-                </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', marginBottom: '16px' }}>
+                        <div>
+                          <label style={styles.fieldLabel}>Quantity *</label>
+                          <input
+                            type="number"
+                            value={issueForm.quantity}
+                            onChange={e => setIssueForm({ ...issueForm, quantity: e.target.value })}
+                            style={styles.formInput}
+                            min="1"
+                            max={maxIssueQty}
+                            disabled={!issueForm.materialId}
+                            required
+                          />
+                          {qtyValidationMessage && (
+                            <p style={{ margin: '6px 0 0', fontSize: '12px', color: '#dc2626', fontWeight: 500 }}>
+                              {qtyValidationMessage}
+                            </p>
+                          )}
+                        </div>
+                        <div>
+                          <label style={styles.fieldLabel}>Unit</label>
+                          <input
+                            type="text"
+                            value={selectedIssueMaterial ? (selectedIssueMaterial.unit || '') : ''}
+                            style={{ ...styles.formInput, background: '#f1f5f9' }}
+                            disabled
+                          />
+                        </div>
+                      </div>
 
-                <div style={{ marginBottom: '16px' }}>
-                  <label style={styles.fieldLabel}>Notes</label>
-                  <textarea
-                    placeholder="Enter extra instructions or remarks..."
-                    value={issueForm.notes}
-                    onChange={e => setIssueForm({ ...issueForm, notes: e.target.value })}
-                    style={{ ...styles.formInput, height: '80px' }}
-                  />
-                </div>
+                      <div style={{ marginBottom: '16px' }}>
+                        <label style={styles.fieldLabel}>Activity / Purpose *</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. Brick wall laying, slab plastering, formwork..."
+                          value={issueForm.activity}
+                          onChange={e => setIssueForm({ ...issueForm, activity: e.target.value })}
+                          style={styles.formInput}
+                          required
+                        />
+                      </div>
+
+                      <div style={{ marginBottom: '16px' }}>
+                        <label style={styles.fieldLabel}>Notes{isSelectedOutsideBom ? ' *' : ''}</label>
+                        <textarea
+                          placeholder="Enter extra instructions or remarks..."
+                          value={issueForm.notes}
+                          onChange={e => setIssueForm({ ...issueForm, notes: e.target.value })}
+                          style={{ ...styles.formInput, height: '80px' }}
+                          required={isSelectedOutsideBom}
+                        />
+                      </div>
+                    </>
+                  );
+                })()}
 
                 <LoadingButton type="submit" style={styles.orangeBtn} loading={issueSubmitting} loadingText="Recording..." disabled={!selectedProjId}>
                   Record Material Issue
@@ -2292,6 +2389,13 @@ function SiteStoreDashboard({ user, onLogout, onUserUpdate, initialView }) {
               </table>
               <Pagination pagination={issueHistoryPagination} />
             </div>
+          </div>
+        )}
+
+        {view === 'reports' && (
+          <div style={styles.container}>
+            <h1 style={styles.pageTitle}>Reports Center</h1>
+            <ReportsCenter />
           </div>
         )}
 

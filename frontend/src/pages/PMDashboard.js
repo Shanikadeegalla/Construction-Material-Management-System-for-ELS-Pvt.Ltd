@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import SettingsPage from './SettingsPage';
+import ReportsCenter from './ReportsCenter';
 import { Calendar } from 'lucide-react';
 import { formatDate, formatDateTime, formatDateLong, formatFullDate, formatShortDate, formatTime } from '../utils/dateUtils';
 import DateInput from '../components/DateInput';
@@ -1239,6 +1240,7 @@ const PMDashboard = ({ user, onLogout, onUserUpdate, initialPage = 'dashboard' }
             { id: 'dashboard', label: 'Dashboard', icon: '⊞' },
             { id: 'projects', label: 'Projects', icon: '📁' },
             { id: 'bom', label: 'BOM Management', icon: '🏗️' },
+            { id: 'reports', label: 'Reports', icon: '📑' },
             { id: 'settings', label: 'Settings', icon: '⚙️' },
           ].map(item => (
             <div key={item.id} onClick={() => { setActivePage(item.id); setMessage(''); }}
@@ -1259,6 +1261,7 @@ const PMDashboard = ({ user, onLogout, onUserUpdate, initialPage = 'dashboard' }
             {activePage === 'dashboard' && 'PM Executive Overview'}
             {activePage === 'projects' && 'Project Workspace Management'}
             {activePage === 'bom' && 'Bill of Materials (BOM) Management'}
+            {activePage === 'reports' && 'Reports Center'}
             {activePage === 'settings' && 'User Settings & Preferences'}
           </h2>
           <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
@@ -1917,6 +1920,7 @@ const PMDashboard = ({ user, onLogout, onUserUpdate, initialPage = 'dashboard' }
           )}
 
           {activePage === 'projects' && renderProjects()}
+          {activePage === 'reports' && <ReportsCenter />}
           {activePage === 'settings' && <SettingsPage user={user} onLogout={onLogout} onUserUpdate={onUserUpdate} />}
 
           {/* Footer */}

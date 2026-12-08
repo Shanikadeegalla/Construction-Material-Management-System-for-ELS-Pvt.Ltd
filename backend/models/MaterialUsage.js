@@ -63,6 +63,10 @@ const materialUsageSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.Mixed,
     required: true,
     default: 0
+  },
+  outsideBom: {
+    type: Boolean,
+    default: false
   }
 }, { timestamps: true });
 
