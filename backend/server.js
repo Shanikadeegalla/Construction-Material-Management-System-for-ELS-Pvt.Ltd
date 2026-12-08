@@ -1,9 +1,10 @@
 import 'dotenv/config';
+import dotenv from 'dotenv';
 import express from 'express';
 import cors from 'cors';
 import path from 'path';
 import rateLimit from 'express-rate-limit';
-import connectDB from './config/db.js';
+import connectDB, { ensureDBConnection } from './config/db.js';
 import authRoutes from './routes/authRoutes.js';
 import inventoryRoutes from './routes/inventory.js';
 import supplierRoutes from './routes/suppliers.js';
@@ -26,6 +27,7 @@ import quotationRoutes from './routes/quotations.js';
 import invoiceRoutes from './routes/invoices.js';
 import paymentRoutes from './routes/paymentRoutes.js';
 import realtimeRoutes from './routes/realtimeRoutes.js';
+import reportRoutes from './routes/reportRoutes.js';
 import { fileURLToPath } from 'url';
 import { handleWebhook } from './controllers/paymentController.js';
 import { notFound, errorHandler } from './middleware/errorMiddleware.js';
@@ -35,6 +37,9 @@ import { serveUploadFromStore } from './utils/fileStore.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// Ensure backend/.env is loaded even when launched from the project root
+dotenv.config({ path: path.resolve(__dirname, '.env') });
 
 // Connect to Database
 connectDB();
@@ -57,6 +62,20 @@ app.use('/api/auth/login', loginLimiter);
 // frontend URL); when unset every origin is allowed, as in local development.
 const allowedOrigins = (process.env.CORS_ORIGIN || '').split(',').map(o => o.trim()).filter(Boolean);
 app.use(cors(allowedOrigins.length ? { origin: allowedOrigins } : undefined));
+
+// Ensure MongoDB is connected before running any API route (prevents Mongoose buffering timeouts)
+app.use('/api', async (req, res, next) => {
+  try {
+    await ensureDBConnection();
+    next();
+  } catch (err) {
+    console.error('[DB Middleware] Database connection unavailable:', err.message);
+    res.status(503).json({
+      success: false,
+      message: 'Database connection unavailable. Please verify MONGO_URI and MongoDB Atlas Network Access (IP whitelist), then try again.'
+    });
+  }
+});
 
 // Stripe requires the raw request body to verify webhook signatures, so this
 // route must be registered before express.json() parses the body.
@@ -95,6 +114,7 @@ app.use('/api/quotations', quotationRoutes);
 app.use('/api/invoices', invoiceRoutes);
 app.use('/api/payments', paymentRoutes);
 app.use('/api/realtime', realtimeRoutes);
+app.use('/api/reports', reportRoutes);
 app.use('/api', siteInventoryRoutes);
 
 // Root route

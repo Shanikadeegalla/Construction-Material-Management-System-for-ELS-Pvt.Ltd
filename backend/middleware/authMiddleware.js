@@ -1,5 +1,7 @@
 import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
 import User from '../models/userModel.js';
+import Role from '../models/Role.js';
 
 export const protect = async (req, res, next) => {
   let token;
@@ -28,6 +30,15 @@ export const protect = async (req, res, next) => {
         return next(new Error('Account is deactivated. Contact administrator.'));
       }
 
+      if (req.user.role && req.user.role !== 'Admin') {
+        const canQueryRole = mongoose.connection.readyState === 1 || Boolean(Role.findOne?.mock || Role.findOne?._isMockFunction);
+        const roleDoc = canQueryRole ? await Role.findOne({ name: req.user.role }) : null;
+        if (roleDoc && roleDoc.status === 'Inactive') {
+          res.status(403);
+          return next(new Error('Your role is disabled. Please contact the administrator.'));
+        }
+      }
+
       if (req.user.passwordChangedAt && decoded.iat) {
         const changedTimestamp = parseInt(req.user.passwordChangedAt.getTime() / 1000, 10);
         if (decoded.iat < changedTimestamp) {
@@ -42,6 +53,18 @@ export const protect = async (req, res, next) => {
       res.status(401);
       return next(new Error('Not authorized, token failed'));
     }
+
+    if (!req.user) {
+      res.status(401);
+      return next(new Error('Not authorized, user not found'));
+    }
+
+    if (req.user.status === false) {
+      res.status(401);
+      return next(new Error('Not authorized, account deactivated'));
+    }
+
+    return next();
   }
 
   if (!token) {

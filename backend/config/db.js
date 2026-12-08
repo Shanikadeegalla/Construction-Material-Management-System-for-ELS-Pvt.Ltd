@@ -1,3 +1,4 @@
+import dns from 'dns';
 import mongoose from 'mongoose';
 import { seedDatabase } from '../utils/seeder.js';
 import { restoreUploads } from '../utils/fileStore.js';
@@ -122,39 +123,143 @@ const runPostConnectTasks = async () => {
   }
 };
 
-const connectDB = async () => {
+let connectPromise = null;
+let retryTimer = null;
+let postConnectStarted = false;
+
+const publicResolver = new dns.Resolver();
+publicResolver.setServers(['8.8.8.8', '1.1.1.1']);
+
+// Fallback DNS lookup: uses public DNS (8.8.8.8 / 1.1.1.1) when the local/hotspot
+// OS resolver fails with ENOTFOUND on MongoDB Atlas shard hostnames.
+const fallbackDnsLookup = (hostname, options, callback) => {
+  const opts = typeof options === 'function' ? {} : (options || {});
+  const cb = typeof options === 'function' ? options : callback;
+  const wantAll = Boolean(opts.all);
+
+  dns.lookup(hostname, opts, (err, address, family) => {
+    if (!err) return cb(null, address, family);
+    publicResolver.resolve4(hostname, (rErr, addresses) => {
+      if (rErr || !addresses?.length) return cb(err);
+      if (wantAll) {
+        return cb(null, addresses.map((addr) => ({ address: addr, family: 4 })));
+      }
+      return cb(null, addresses[0], 4);
+    });
+  });
+};
+
+mongoose.connection.on('disconnected', () => {
+  connectPromise = null;
+});
+
+const triggerPostConnectOnce = () => {
+  if (postConnectStarted) return;
+  postConnectStarted = true;
+  restoreUploads().catch(err => console.error('[FileStore] Restore failed:', err.message));
+  runPostConnectTasks().catch(err => console.error('[PostConnect Error]:', err.message));
+};
+
+const connectDB = async ({ throwOnError = false } = {}) => {
+  if (mongoose.connection.readyState === 1) {
+    return mongoose.connection;
+  }
+
+  if (connectPromise) {
+    try {
+      return await connectPromise;
+    } catch (err) {
+      if (throwOnError) throw err;
+      return null;
+    }
+  }
+
   const primaryUri = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/ConstructionDB';
   const localUri = 'mongodb://127.0.0.1:27017/ConstructionDB';
   const allowLocalFallback = process.env.ALLOW_LOCAL_FALLBACK === 'true';
+  const connectOptions = {
+    serverSelectionTimeoutMS: 10000,
+    socketTimeoutMS: 45000,
+    family: 4,
+    lookup: fallbackDnsLookup
+  };
+
+  connectPromise = (async () => {
+    try {
+      let conn;
+      try {
+        conn = await mongoose.connect(primaryUri, connectOptions);
+      } catch (firstErr) {
+        const isSrvDnsError =
+          primaryUri.startsWith('mongodb+srv://') &&
+          (firstErr?.syscall === 'querySrv' ||
+            /querySrv|ENOTFOUND|ECONNREFUSED|ESERVFAIL|ETIMEOUT/i.test(firstErr?.message || ''));
+
+        if (!isSrvDnsError) throw firstErr;
+
+        console.warn(`[DB Notice] SRV DNS lookup failed (${firstErr.message}). Retrying with public DNS (8.8.8.8, 1.1.1.1)...`);
+        dns.setServers(['8.8.8.8', '1.1.1.1']);
+        conn = await mongoose.connect(primaryUri, connectOptions);
+      }
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      console.log(`MongoDB Connected: ${conn.connection.host}`);
+      triggerPostConnectOnce();
+      return conn.connection;
+    } catch (error) {
+      console.error(`Primary MongoDB connection error: ${error.message}`);
+
+      if (primaryUri !== localUri && allowLocalFallback) {
+        try {
+          console.warn(`[DB Warning] Primary MongoDB failed. ALLOW_LOCAL_FALLBACK is enabled; attempting connection to local database: ${localUri}`);
+          const conn = await mongoose.connect(localUri, { serverSelectionTimeoutMS: 5000, socketTimeoutMS: 10000, family: 4 });
+          if (retryTimer) {
+            clearTimeout(retryTimer);
+            retryTimer = null;
+          }
+          console.log(`MongoDB Connected (Local Fallback): ${conn.connection.host}`);
+          triggerPostConnectOnce();
+          return conn.connection;
+        } catch (localErr) {
+          console.error(`Local MongoDB fallback connection error: ${localErr.message}`);
+        }
+      } else if (primaryUri !== localUri && !allowLocalFallback) {
+        console.warn(`[DB Notice] Local MongoDB fallback is disabled to prevent database divergence. (Set ALLOW_LOCAL_FALLBACK=true in .env if local offline mode is intended)`);
+      } else {
+        console.warn(`Please ensure MongoDB is running on 127.0.0.1:27017, or configure MONGO_URI in your backend/.env file.`);
+      }
+
+      if (!process.env.VERCEL && !retryTimer) {
+        console.log('Retrying MongoDB connection in 5 seconds...');
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          connectDB();
+        }, 5000);
+      }
+
+      throw error;
+    } finally {
+      if (mongoose.connection.readyState !== 1) {
+        connectPromise = null;
+      }
+    }
+  })();
 
   try {
-    const conn = await mongoose.connect(primaryUri, { serverSelectionTimeoutMS: 10000, socketTimeoutMS: 15000 });
-    console.log(`MongoDB Connected: ${conn.connection.host}`);
-    restoreUploads().catch(err => console.error('[FileStore] Restore failed:', err.message));
-    await runPostConnectTasks();
-    return;
-  } catch (error) {
-    console.error(`Primary MongoDB connection error: ${error.message}`);
-    
-    if (primaryUri !== localUri && allowLocalFallback) {
-      try {
-        console.warn(`[DB Warning] Primary MongoDB failed. ALLOW_LOCAL_FALLBACK is enabled; attempting connection to local database: ${localUri}`);
-        const conn = await mongoose.connect(localUri, { serverSelectionTimeoutMS: 5000, socketTimeoutMS: 10000 });
-        console.log(`MongoDB Connected (Local Fallback): ${conn.connection.host}`);
-        await runPostConnectTasks();
-        return;
-      } catch (localErr) {
-        console.error(`Local MongoDB fallback connection error: ${localErr.message}`);
-      }
-    } else if (primaryUri !== localUri && !allowLocalFallback) {
-      console.warn(`[DB Notice] Local MongoDB fallback is disabled to prevent database divergence. Retrying primary connection in 5 seconds... (Set ALLOW_LOCAL_FALLBACK=true in .env if local offline mode is intended)`);
-    } else {
-      console.warn(`Please ensure MongoDB is running on 127.0.0.1:27017, or configure MONGO_URI in your backend/.env file.`);
-    }
-
-    console.log('Retrying MongoDB connection in 5 seconds...');
-    setTimeout(connectDB, 5000);
+    return await connectPromise;
+  } catch (err) {
+    if (throwOnError) throw err;
+    return null;
   }
+};
+
+export const ensureDBConnection = async () => {
+  if (mongoose.connection.readyState === 1) {
+    return mongoose.connection;
+  }
+  return connectDB({ throwOnError: true });
 };
 
 export default connectDB;

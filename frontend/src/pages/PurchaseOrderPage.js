@@ -2307,7 +2307,7 @@ const PurchaseOrderPage = ({ user, onLogout, onUserUpdate, initialPage = 'dashbo
                   💳 Go to Payment Portal
                 </button>
               </div>
-              <ReportsCenter tabs={['payment', 'procurement', 'inventory']} />
+              <ReportsCenter />
             </div>
           )}
 

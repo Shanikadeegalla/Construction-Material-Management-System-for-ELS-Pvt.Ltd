@@ -3835,7 +3835,7 @@ function MainStoreDashboard({ user, onLogout, onUserUpdate }) {
 
         {view === 'reports' && (
           <div style={styles.container}>
-            <ReportsAnalyticsDashboard externalProjects={projects} externalMaterials={mainMaterials} />
+            <ReportsCenter />
 
             {/* Temporarily hidden for viva presentation: Quick Inventory Audit & Activity Modals */}
             {/*

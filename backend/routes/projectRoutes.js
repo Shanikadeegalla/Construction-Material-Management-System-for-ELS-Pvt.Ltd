@@ -8,6 +8,7 @@ import { protect } from '../middleware/authMiddleware.js';
 import { checkPermission } from '../middleware/permissionMiddleware.js';
 import { UPLOAD_DIR } from '../config/uploadDir.js';
 import { persistUploads } from '../utils/fileStore.js';
+import { getProjectBomMaterials, getProjectAllMaterials } from '../controllers/siteInventoryController.js';
 
 const router = express.Router();
 
@@ -210,6 +211,16 @@ router.get('/', protect, checkPermission('View Projects'), async (req, res) => {
     res.status(500).json({ success: false, message: error.message });
   }
 });
+
+// @desc    Get approved BOM materials for a project with site stock and issued quantities
+// @route   GET /api/projects/:projectId/bom-materials
+// @access  Private
+router.get('/:projectId/bom-materials', protect, getProjectBomMaterials);
+
+// @desc    Get all site materials in stock annotated with project's approved BOM info
+// @route   GET /api/projects/:projectId/all-materials
+// @access  Private
+router.get('/:projectId/all-materials', protect, getProjectAllMaterials);
 
 // @desc    Update a project
 // @route   PUT /api/projects/:id
